@@ -17,6 +17,9 @@ into a share of GDP via household consumption.
   indicator extract (vintage: 2026-02-23) used to produce the article's
   results.
 - [`requirements.txt`](requirements.txt) — pinned Python dependencies.
+- [`LICENSE`](LICENSE) — MIT license covering the code.
+- [`DATA_LICENSE.md`](DATA_LICENSE.md) — CC BY 4.0 terms and attribution for the
+  bundled World Bank data extract.
 
 ## Pipeline
 
@@ -72,6 +75,17 @@ snapshot taken on 2026-02-23 and is the exact extract used in the article.
 If you use this code or data, please cite the accompanying article. A
 `CITATION.cff` will be added on publication.
 
+When reusing the bundled dataset, please additionally cite the World Bank as
+required by CC BY 4.0 — see [`DATA_LICENSE.md`](DATA_LICENSE.md) for the
+recommended citation.
+
 ## License
 
-Released under the [MIT License](LICENSE).
+This repository is dual-licensed:
+
+- **Code** (the notebook and any scripts) — [MIT License](LICENSE).
+- **Data** (`world_bank_data_0223.csv`) — Creative Commons Attribution 4.0
+  International (**CC BY 4.0**), inherited from
+  [World Bank Open Data](https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets).
+  See [`DATA_LICENSE.md`](DATA_LICENSE.md) for the full terms and required
+  attribution.
