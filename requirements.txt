@@ -1,0 +1,29 @@
+# Reproduction environment for the MIMIC supplement.
+# Developed and tested with Python 3.13.9.
+
+# Core scientific stack
+numpy
+pandas
+scipy
+
+# Plotting
+matplotlib
+seaborn
+plotly
+kaleido          # static (PNG) export for plotly figures
+
+# SEM
+semopy
+
+# Progress bars
+tqdm
+
+# Pretty tables (used in some summary cells)
+tabulate
+
+# World Bank API client (only needed when REFRESH_DATA = True)
+wbgapi
+
+# Notebook environment
+jupyterlab
+ipykernel
