@@ -1,5 +1,7 @@
 # Measuring Platformization: A MIMIC Model of Digital Platform Penetration
 
+**Dissertation, chapter 2 (December 2026).** See the [replication package](replication/README.md) for the complete within/between model, country bootstrap, external checks and revised conditional consumption estimates. The original article notebook and data remain below.
+
 Reproduction supplement accompanying the article. This repository bundles the
 analysis notebook and the cached World Bank data extract used in the paper, so
 that all results, tables, and figures can be regenerated end-to-end.

@@ -1,0 +1,16 @@
+{
+  "CFI": 0.9835393974827334,
+  "DoF": 293.0,
+  "RMSEA": 0.03075368117513576,
+  "TLI": 0.9821349092133421,
+  "attempted": 2000,
+  "chi2": 435.99193309340137,
+  "countries": 86,
+  "loco_successful": 86,
+  "obs": 517,
+  "r2": 0.9937585939365319,
+  "reduced_attempted": 500,
+  "reduced_successful": 500,
+  "seed": 20260927,
+  "successful": 2000
+}

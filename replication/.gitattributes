@@ -1,0 +1,4 @@
+# The input checksum manifest covers the original byte streams.
+inputs/*.csv -text
+inputs/*.json -text
+figures/*.png binary
