@@ -1,10 +1,8 @@
-"""Standalone chapter 2 replication. All inputs are read-only local snapshots."""
+"""Standalone within/between replication. Accepts historical or automatically downloaded source tables."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
-import sys
 import warnings
 
 for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -15,16 +13,9 @@ import numpy as np
 import pandas as pd
 from semopy import Model, calc_stats
 
-ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "inputs"
-CODES = dict(zip(
-    ("IT.NET.USER.ZS IT.CEL.SETS.P2 SL.SRV.EMPL.ZS IT.NET.SECR.P6 TM.VAL.ICTG.ZS.UN "
-     "BX.GSR.CCIS.ZS IC.BUS.NDNS.ZS GB.XPD.RSDV.GD.ZS SE.TER.CUAT.BA.ZS RQ.PER.RNK "
-     "FB.ATM.TOTL.P5 FS.AST.PRVT.GD.ZS IT.NET.BBND.P2 EG.ELC.ACCS.ZS SP.URB.TOTL.IN.ZS "
-     "NE.TRD.GNFS.ZS").split(),
-    ("internet mobile serv_empl servers ict_import ict_export new_biz "
-     "rnd bachelor reg_qual atm_density credit broadband electricity urban trade").split(),
-    strict=True))
+import sources
+from sources import CODES, ROOT
+
 IND = list(CODES.values())[:7]
 X = list(CODES.values())[7:]
 FULL = [x + suffix for suffix in ["_within", "_mean"] for x in X]
@@ -32,15 +23,8 @@ LOG = ["trade", "mobile", "credit", "atm_density", "servers"]
 DEFAULT_SEED = 20260927
 
 
-def check_inputs():
-    for line in (ROOT / "inputs.sha256").read_text().splitlines():
-        digest, name = line.split()
-        if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest:
-            raise ValueError(f"Snapshot checksum mismatch: {name}")
-
-
-def sample():
-    raw = pd.read_csv(DATA / "world_bank_data_0223.csv").rename(columns=CODES)
+def sample(inputs):
+    raw = pd.read_csv(inputs.panel).rename(columns=CODES)
     if raw.duplicated(["country", "year"]).any():
         raise ValueError("Duplicate country-year")
     a = raw.loc[raw.year.between(2000, 2022), ["country", "year"] + IND + X].copy()
@@ -53,26 +37,23 @@ def sample():
     between = base.groupby("country")[X].transform("mean")
     base = pd.concat([base, (base[X] - between).add_suffix("_within"),
                       between.add_suffix("_mean")], axis=1)
-    meta = pd.read_csv(DATA / "wb_countries_2026-06.csv")
-    base = base.merge(meta[["id", "name", "incomeLevel", "region"]].rename(
-        columns={"name": "country", "incomeLevel": "legacy_income", "region": "legacy_region"}),
-        how="left", on="country", validate="m:1")
-    hh = pd.read_csv(DATA / "wb_hh_consumption_2026-06.csv")
-    base = base.merge(hh[["economy", "year", "hh_cons_pct"]].rename(
-        columns={"economy": "id", "hh_cons_pct": "legacy_hh"}),
-        how="left", on=["id", "year"], validate="1:1")
-    wh, h = json.loads((DATA / "NE.CON.PRVT.ZS_2010-22.json").read_text())
-    wg, g = json.loads((DATA / "countries_2026-12-12.json").read_text())
-    if wh["pages"] != 1 or wg["pages"] != 1 or len(h) != wh["total"] or len(g) != wg["total"]:
-        raise ValueError("Incomplete WDI response")
-    if any(row["indicator"]["id"] != "NE.CON.PRVT.ZS" for row in h):
-        raise ValueError("Unexpected WDI series")
-    live = pd.DataFrame([(r["countryiso3code"], int(r["date"]), r["value"]) for r in h
-                         if r["countryiso3code"] in set(base.id)], columns=["id","year","hh"])
-    groups = pd.DataFrame([(r["id"],r["incomeLevel"]["id"],r["region"]["id"])
-                           for r in g], columns=["id","income","region"])
+    meta = inputs.metadata().rename(columns={"name": "country"})
+    base = base.merge(meta[["id", "country"]], how="left", on="country", validate="m:1")
+    if inputs.archive:
+        legacy = meta[["id", "incomeLevel", "region"]].rename(
+            columns={"incomeLevel": "legacy_income", "region": "legacy_region"})
+        base = base.merge(legacy, how="left", on="id", validate="m:1")
+        hh = pd.read_csv(inputs.root / "wb_hh_consumption_2026-06.csv")
+        base = base.merge(hh[["economy", "year", "hh_cons_pct"]].rename(
+            columns={"economy": "id", "hh_cons_pct": "legacy_hh"}),
+            how="left", on=["id", "year"], validate="1:1")
+    else:
+        # The June-vintage reconstruction is unavailable in a fresh download.
+        base["legacy_income"] = base["legacy_region"] = base["legacy_hh"] = np.nan
+    live = inputs.series("NE.CON.PRVT.ZS").rename(columns={"NE.CON.PRVT.ZS":"hh"})
+    groups = sources.countries(inputs.countries.read_bytes()).rename(columns={"incomeLevel":"income"})
     base = base.merge(live, how="left", on=["id","year"], validate="1:1").merge(
-        groups, how="left", on="id", validate="m:1")
+        groups[["id","income","region"]], how="left", on="id", validate="m:1")
     if base[["id","income","region"]].isna().any().any():
         raise ValueError("Incomplete country metadata")
     audit = pd.DataFrame({"completeness": share, "eligible": share >= .30,
@@ -171,12 +152,11 @@ def sensitivity(frame):
     return pd.DataFrame(rows,columns=["year","classification","group","measure","n","mean","median"])
 
 
-def run(out, draws, seed):
-    check_inputs()
+def run(out, draws, seed, inputs):
     out.mkdir(exist_ok=True,parents=True)
     def save(obj,name):
         obj.to_csv(out/(name+".csv"),index=False,float_format="%.12g")
-    base, audit = sample()
+    base, audit = sample(inputs)
     save(audit,"sample_audit")
     m, point, std = fit(base,describe=True)
     eta, idx = scores(m,base)
@@ -249,16 +229,19 @@ def run(out, draws, seed):
     stats.update(dict(seed=seed,attempted=draws,successful=len(coefs),
                       reduced_attempted=min(draws,500),reduced_successful=len(red),
                       loco_successful=len(loco)))
+    stats["inputs"] = inputs.hashes()
+    stats["archive"] = inputs.archive
     (out/"run.json").write_text(json.dumps(stats,indent=2,sort_keys=True)+"\n")
-    print("Completed",stats,flush=True)
+    print("Completed", len(coefs), "full model draws", flush=True)
 
 
 if __name__=="__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out",type=Path,default=ROOT/"results")
+    ap.add_argument("--out",type=Path,default=ROOT/"reproduction"/"results")
     ap.add_argument("--draws",type=int,default=2000)
     ap.add_argument("--seed",type=int,default=DEFAULT_SEED)
+    sources.args(ap)
     opts = ap.parse_args()
     if opts.draws<1:
         ap.error("--draws must be positive")
-    run(opts.out,opts.draws,opts.seed)
+    run(opts.out, opts.draws, opts.seed, sources.prepare(opts.inputs, opts.offline))

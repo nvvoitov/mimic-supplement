@@ -1,8 +1,9 @@
-"""Recreate cross-checks and chapter figures from the replication output."""
+"""Recreate cross-checks and figures from the replication output."""
 import argparse
 import json
 from pathlib import Path
-from replicate import DATA, ROOT, X, check_inputs
+from replicate import ROOT, X
+import sources
 
 import numpy as np
 import pandas as pd
@@ -13,8 +14,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-def eurostat(dataset, indicator):
-    obj = json.loads((DATA / f"{dataset}_2022.json").read_text())
+def eurostat(directory, dataset, indicator):
+    obj = json.loads((directory / f"{dataset}_2022.json").read_text())
     dim = obj["dimension"]
     sel = {"time":"2022","freq":"A","ind_type":"IND_TOTAL","unit":"PC_IND","indic_is":indicator}
     values = {}
@@ -35,13 +36,13 @@ def rho(a, b):
     return (x*y).sum(-1)/np.sqrt((x*x).sum(-1)*(y*y).sum(-1))
 
 
-def external(data, out, seed):
+def external(data, out, seed, inputs):
     iso = {r["id"]:r["iso2Code"] for r in
-           json.loads((DATA / "countries_2026-12-12.json").read_text())[1]}
+           json.loads(inputs.countries.read_text())[1]}
     z = data.query("year==2022")[["id","country","eta","index","internet"]].copy()
     z["iso2"] = z.id.map(iso)
-    z["I_BLT12"] = z.iso2.map(eurostat("isoc_ec_ib20","I_BLT12"))
-    z["I_BANY_PP"] = z.iso2.map(eurostat("isoc_ec_ce_i","I_BANY_PP"))
+    z["I_BLT12"] = z.iso2.map(eurostat(inputs.root, "isoc_ec_ib20","I_BLT12"))
+    z["I_BANY_PP"] = z.iso2.map(eurostat(inputs.root, "isoc_ec_ce_i","I_BANY_PP"))
     z.to_csv(out/"external_country.csv",index=False,float_format="%.12g")
     z = z.dropna().copy()
     rng = np.random.default_rng(seed)
@@ -70,21 +71,21 @@ def figures(z, coef, path):
                          "axes.spines.right":False,"axes.spines.left":False,"axes.edgecolor":"#849199"})
     fig, ax = plt.subplots(1,2,figsize=(8.1,3.75),layout="constrained")
     for a,col,title,upper in zip(ax,["I_BLT12","I_BANY_PP"],
-             ["Покупки в интернете\nза 12 месяцев","Покупки у частных лиц\nза 3 месяца"],[100,45]):
+             ["Online purchases\nin the past 12 months","Purchases from individuals\nin the past 3 months"],[100,45]):
         a.grid(axis="y",color="#dce2e9",linewidth=.65)
         a.set_axisbelow(True)
         a.scatter(z["index"],z[col],s=30,color="#124b64",alpha=.9)
-        a.set(xlabel="Индекс, баллы",ylabel="Доля опрошенных, %",xlim=(35,102),ylim=(0,upper))
+        a.set(xlabel="Index (points)",ylabel="Respondents (%)",xlim=(min(35, z["index"].min()-2),102),ylim=(0,max(upper,z[col].max()+2)))
         a.set_title(title,pad=10,fontsize=11.5,weight="bold")
-        a.text(.04,.94,"ρ = {:.2f}".format(rho(z["index"].values,z[col].values)).replace(".",","),
+        a.text(.04,.94,"ρ = {:.2f}".format(rho(z["index"].values,z[col].values)),
                transform=a.transAxes,va="top",color="#153441")
-    fig.savefig(path/"ch2_v6_survey.png",dpi=320,bbox_inches="tight",facecolor="white")
+    fig.savefig(path/"survey.png",dpi=320,bbox_inches="tight",facecolor="white")
     plt.close(fig)
-    # A figure with the nine raw-scale contrasts and intervals.
-    labels = ["НИОКР","Высшее образование","Качество регулирования","Банкоматы (лог.)",
-              "Кредит (лог.)","Широкополосный доступ","Электроэнергия","Урбанизация","Торговля (лог.)"]
-    fig, axes = plt.subplots(1,2,figsize=(8.2,4.5),layout="constrained",sharey=True)
-    for a,suffix,title in zip(axes,["_within","_mean"],["Внутри страны","Между странами"]):
+    # Show standardized coefficients with intervals at the sample scaling.
+    labels = ["R&D","Tertiary education","Regulatory quality","ATMs (log)",
+              "Credit (log)","Broadband","Electricity","Urbanization","Trade (log)"]
+    fig, axes = plt.subplots(1,2,figsize=(8.2,4.5),layout="constrained",sharey=True,sharex=True)
+    for a,suffix,title in zip(axes,["_within","_mean"],["Within economies","Between economies"]):
         d = coef.loc[[x+suffix for x in X]]
         # Divide each point and both interval ends by the same original-sample
         # scale ratio to keep units fixed across refits.
@@ -96,24 +97,23 @@ def figures(z, coef, path):
         a.set_axisbelow(True)
         a.hlines(y,d.lo*factor,d.hi*factor,color="#124b64",linewidth=1.7,zorder=2)
         a.scatter(d.standardized,y,color="#124b64",s=29,zorder=3)
-        a.set(xlim=(-.40,.65),ylim=(len(y)-.45,-.55),yticks=y,yticklabels=labels)
-        ticks = [-.4,-.2,0,.2,.4,.6]
-        a.set_xticks(ticks,[str(t).replace(".",",").replace("-","−") for t in ticks])
+        a.set(ylim=(len(y)-.45,-.55),yticks=y,yticklabels=labels)
         a.tick_params(axis="y",length=0,pad=5)
         a.set_title(title,pad=10,fontsize=11.5,weight="bold")
-    fig.supxlabel("Коэффициент в единицах стандартного отклонения",fontsize=10.5)
-    fig.savefig(path/"ch2_v6_coefficients.png",dpi=320,bbox_inches="tight",facecolor="white")
+    fig.supxlabel("Standardized coefficient",fontsize=10.5)
+    fig.savefig(path/"coefficients.png",dpi=320,bbox_inches="tight",facecolor="white")
     plt.close(fig)
 
 
-def diagnostics(out, path):
-    check_inputs()
+def diagnostics(out, path, inputs):
     pars = json.loads((out/"run.json").read_text())
+    if pars["inputs"] != inputs.hashes():
+        raise ValueError("Diagnostics require the same input versions as estimation.")
     data = pd.read_csv(out/"country_year.csv")
     coef = pd.read_csv(out/"coefficients.csv",index_col="term")
     boot = pd.read_csv(out/"bootstrap.csv")
     loco = pd.read_csv(out/"leave_country_out.csv")
-    z = external(data,out,pars["seed"])
+    z = external(data,out,pars["seed"], inputs)
     cmp = pd.DataFrame({"term":coef.index}).set_index("term")
     cmp["loco_min"] = loco[cmp.index].min()
     cmp["loco_max"] = loco[cmp.index].max()
@@ -130,7 +130,8 @@ def diagnostics(out, path):
 
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out",type=Path,default=ROOT/"results")
-    parser.add_argument("--figures",type=Path,default=ROOT/"figures")
+    parser.add_argument("--out",type=Path,default=ROOT/"reproduction"/"results")
+    parser.add_argument("--figures",type=Path,default=ROOT/"reproduction"/"figures")
+    sources.args(parser)
     opts = parser.parse_args()
-    diagnostics(opts.out, opts.figures)
+    diagnostics(opts.out, opts.figures, sources.prepare(opts.inputs, opts.offline))

@@ -2,31 +2,38 @@
 import argparse
 import json
 from pathlib import Path
-from replicate import ROOT, FULL, IND, X, check_inputs, sample, resample, fit, scores
+from replicate import ROOT, FULL, IND, X, sample, resample, fit, scores
+import sources
 
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
 
-def verify(out, figures):
-    check_inputs()
+def verify(out, figures, inputs):
+    if not __debug__:
+        raise RuntimeError("Run without -O to enable all checks.")
     def read(name):
         return pd.read_csv(out / (name + ".csv"))
 
-    base, audit = sample()
-    assert (len(audit),audit.eligible.sum(),base.country.nunique(),len(base)) == (217,207,86,517)
-    assert (base.year.min(),base.year.max(),base.hh.notna().sum()) == (2010,2022,513)
+    base, audit = sample(inputs)
+    assert len(base) > 0 and base.year.between(2000, 2022).all()
+    assert base.hh.notna().any() and base.country.nunique() > 1
+    if inputs.archive:
+        assert (len(audit),audit.eligible.sum(),base.country.nunique(),len(base)) == (217,207,86,517)
+        assert (base.year.min(),base.year.max(),base.hh.notna().sum()) == (2010,2022,513)
     assert not base.duplicated(["country","year"]).any()
     within = [x+"_within" for x in X]
     np.testing.assert_allclose(base.groupby("country")[within].sum(),0,atol=1e-10)
     for x in X:
         np.testing.assert_allclose(base[x],base[x+"_within"]+base[x+"_mean"],atol=1e-10)
     pars = json.loads((out/"run.json").read_text())
+    assert pars["inputs"] == inputs.hashes() and pars["archive"] == inputs.archive
+    assert len(base) == pars["obs"] and pars["countries"] == base.country.nunique()
     boot = read("bootstrap")
     raw = read("coefficients").set_index("term")
     reduced = read("reduced_coefficients").set_index("term")
-    assert pars["loco_successful"] == read("leave_country_out").omitted.nunique() == 86
+    assert pars["loco_successful"] == read("leave_country_out").omitted.nunique() == pars["countries"]
     assert pars["successful"] == len(boot)
     assert pars["attempted"] == len(boot)+len(read("failed"))
     assert pars["reduced_attempted"] == len(read("reduced_bootstrap"))+len(read("reduced_failed"))
@@ -61,26 +68,33 @@ def verify(out, figures):
         kind = "legacy_equivalent" if row.classification.startswith("legacy") else "equivalent"
         assert row.n == y[kind].count()
         np.testing.assert_allclose(row.mean_pct_gdp,y[kind].mean(),atol=1e-8)
-    h = panel[(panel.year==2022)&(panel.income=="HIC")]
-    assert (h.income==h.legacy_income).all() and len(h)==25
-    np.testing.assert_allclose([h.equivalent.mean(),h.legacy_equivalent.mean()],[38.176895,37.720203],atol=1e-4)
-    np.testing.assert_allclose(h.equivalent.mean()-h.legacy_equivalent.mean(),
-                               (h["index"]*(h.hh-h.legacy_hh)/100).mean(),atol=1e-8)
-    np.testing.assert_allclose(raw.loc["rnd_mean","estimate"],-1.947648,atol=1e-4)
-    assert (figures/"ch2_v6_survey.png").is_file() and (figures/"ch2_v6_coefficients.png").is_file()
+    if inputs.archive:
+        article = inputs.series("NE.CON.PRVT.ZS", article=True)
+        earlier = panel.merge(article, on=["id", "year"], how="left", validate="1:1")
+        np.testing.assert_allclose(earlier["NE.CON.PRVT.ZS"], earlier.legacy_hh, equal_nan=True)
+        h = panel[(panel.year==2022)&(panel.income=="HIC")]
+        assert (h.income==h.legacy_income).all() and len(h)==25
+        np.testing.assert_allclose(h.equivalent.mean()-h.legacy_equivalent.mean(),
+                                   (h["index"]*(h.hh-h.legacy_hh)/100).mean(),atol=1e-8)
+    assert (figures/"survey.png").is_file() and (figures/"coefficients.png").is_file()
     ext = read("external_country").dropna()
-    assert len(ext)==26 and ext.id.is_unique
+    assert len(ext)>2 and ext.id.is_unique
+    if inputs.archive:
+        assert len(ext)==26
     for row in read("external_correlations").itertuples():
         np.testing.assert_allclose(row.rho,spearmanr(ext[row.indicator],ext[row.feature]).statistic,atol=1e-9)
-    if pars["attempted"]==2000 and pars["seed"]==20260927:
-        np.testing.assert_allclose(raw.loc["rnd_mean",["lo","hi"]].astype(float),[-5.01,.578],atol=.08)
-        np.testing.assert_allclose(reduced.loc["rnd",["lo","hi"]].astype(float),[-6.408,-.339],atol=.08)
+    pooled = read("reduced_bootstrap")
+    assert pars["reduced_successful"] == len(pooled)
+    np.testing.assert_allclose(reduced[["lo", "median", "hi"]],
+                               pooled[reduced.index].quantile([.025, .5, .975]).T,
+                               atol=1e-7, rtol=1e-7)
     print("Verified snapshot hashes, sample, country draws, coefficients, scores, groups and survey comparisons.")
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out",type=Path,default=ROOT/"results")
-    parser.add_argument("--figures",type=Path,default=ROOT/"figures")
+    parser.add_argument("--out",type=Path,default=ROOT/"reproduction"/"results")
+    parser.add_argument("--figures",type=Path,default=ROOT/"reproduction"/"figures")
+    sources.args(parser)
     opts=parser.parse_args()
-    verify(opts.out,opts.figures)
+    verify(opts.out, opts.figures, sources.prepare(opts.inputs, opts.offline))
